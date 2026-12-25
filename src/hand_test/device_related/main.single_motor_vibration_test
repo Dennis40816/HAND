@@ -6,6 +6,14 @@
 
 #include "math.h"
 
+// A full BOS1901 FIFO holds 8 ms at 8 kS/s. This bench requests
+// a 1 ms RTOS delay; a 100 Hz tick either truncates it to zero or
+// rounds it to 10 ms. Reject incompatible builds instead of streaming
+// with a silently invalid cadence.
+#if !defined(CONFIG_FREERTOS_HZ) || CONFIG_FREERTOS_HZ != 1000
+#error "BOS1901 vibration bench requires CONFIG_FREERTOS_HZ=1000"
+#endif
+
 static SemaphoreHandle_t xMutex = NULL;
 static bool write_fifo_flag = false;
 static bool playback_fault = false;
@@ -101,7 +109,7 @@ static void calculate_waveform(void)
 static void fill_fifo_task(void *para)
 {
   (void)para;
-  const TickType_t delay_ticks = pdMS_TO_TICKS(1) ? pdMS_TO_TICKS(1) : 1;
+  const TickType_t delay_ticks = pdMS_TO_TICKS(1);
   while (1)
   {
     if (xSemaphoreTake(xMutex, portMAX_DELAY) == pdTRUE)

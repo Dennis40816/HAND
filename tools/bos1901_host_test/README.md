@@ -11,7 +11,8 @@ transport, with address and undefined-behavior sanitizers. It verifies repeated
 TX (including the >64-word fallback and failed transfers), byte order, all 210,600
 FIFO index/space combinations for periods 1..80, four independent channel
 cursors, invalid samples, and error propagation; it also syntax-checks the
-bench entry point for single-channel and four-channel masks. Mock headers do not
+bench entry point for single-channel and four-channel masks at 1000 Hz, and
+verifies the 100 Hz tick profile is rejected. Mock headers do not
 emulate ESP-IDF timing, the physical chip or a real DMA engine. In a sandbox
 where LeakSanitizer cannot trace processes, run with
 `ASAN_OPTIONS=detect_leaks=0` (address/UB checks remain enabled).
@@ -34,6 +35,16 @@ where LeakSanitizer cannot trace processes, run with
 
 The existing `src/hand_test/device_related/main.single_motor_vibration_test`
 is still a manually selected bench source (see the project's test layout).
+The bench requires `CONFIG_FREERTOS_HZ=1000` (1 ms tick). The existing
+`sdkconfig.hand_firmware` already uses 1000 Hz; `sdkconfig.hand_test`
+uses 100 Hz. If manually selecting this source in the test environment,
+set its effective SDK config to 1000 Hz before building. The other test
+profiles are deliberately unchanged. The original 100 Hz code used
+`vTaskDelay(pdMS_TO_TICKS(1))`, which truncated to zero and yielded;
+rounding it up to 10 ms would exceed the 8 ms FIFO duration. The compile-time
+guard prevents either configuration mistake in this bench. A 1 ms tick is
+not proof of meeting the worst-case service deadline on the hardware.
+
 Default mask `0x4` selects the original device index 2, with the existing
 200 Hz / nominal 20–60 V stimulus, **not** increased output. Only after verifying
 the actuator and supply ratings, try a second channel, then explicitly select
