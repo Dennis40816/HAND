@@ -22,6 +22,7 @@
 
 /* espidf related headers */
 #include "esp_err.h"
+#include <stdlib.h>
 
 #include "bos1901_espidf.h"
 #include "bos1901.h"
@@ -88,6 +89,8 @@ bos1901_err_t bos1901_espidf_read_write_word(
     bos1901_espidf_spi_dev_config_t *config, uint16_t data_tx,
     uint16_t *data_rx)
 {
+  if (config == NULL || config->handle_ptr == NULL || *config->handle_ptr == NULL)
+    return BOS1901_INVALID_ARG;
   ESP_LOGD(TAG, "handle's address is: %p", (void *)*config->handle_ptr);
   uint16_t data_tx_r = __builtin_bswap16(data_tx);
   uint16_t data_rx_r = 0;
@@ -100,9 +103,8 @@ bos1901_err_t bos1901_espidf_read_write_word(
   esp_err_t ret = spi_device_transmit(*config->handle_ptr, &transaction);
 
   /* users might use NULL to show data_rx is not important to them */
-  if (data_rx != NULL)
+  if (ret == ESP_OK && data_rx != NULL)
   {
-    ESP_LOGV(TAG, "User set data_rx NULL");
     *data_rx = __builtin_bswap16(data_rx_r);
   }
   return convert_platform_error(ret);
@@ -126,15 +128,29 @@ bos1901_err_t bos1901_espidf_read_write(bos1901_espidf_spi_dev_config_t *config,
                                         uint16_t *data_tx, uint16_t *data_rx,
                                         uint32_t length)
 {
-  // Convert data to big-endian before transmission
-  for (uint32_t i = 0; i < length; i++)
+  if (length == 0) return BOS1901_OK;
+  if (config == NULL || config->handle_ptr == NULL ||
+      *config->handle_ptr == NULL || data_tx == NULL)
+    return BOS1901_INVALID_ARG;
+#if SIZE_MAX <= UINT32_MAX
+  if (length > SIZE_MAX / 16) return BOS1901_INVALID_ARG;
+#endif
+
+  // A FIFO burst is at most 64 words. Keep the caller's waveform intact;
+  // use an aligned scratch buffer, with a heap fallback for generic transfers.
+  uint16_t local_tx[64] __attribute__((aligned(4)));
+  uint16_t *tx = local_tx;
+  if (length > 64)
   {
-    data_tx[i] = __builtin_bswap16(data_tx[i]);
+    tx = malloc((size_t)length * sizeof(*tx));
+    if (tx == NULL) return BOS1901_UNKNOWN;
   }
+  for (uint32_t i = 0; i < length; i++)
+    tx[i] = __builtin_bswap16(data_tx[i]);
 
   spi_transaction_t trans = {
-      .length = length * 16,  // length in bits
-      .tx_buffer = data_tx,
+      .length = (size_t)length * 16,  // length in bits
+      .tx_buffer = tx,
       .rx_buffer = data_rx,
   };
 
@@ -152,6 +168,7 @@ bos1901_err_t bos1901_espidf_read_write(bos1901_espidf_spi_dev_config_t *config,
       }
     }
   }
+  if (tx != local_tx) free(tx);
   return err;
 }
 

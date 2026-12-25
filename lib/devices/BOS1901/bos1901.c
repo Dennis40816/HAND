@@ -21,6 +21,7 @@
  */
 
 #include "bos1901.h"
+#include <stdlib.h>
 
 #ifdef LIB_USE_ESPIDF_PLATFORM
 #pragma message("LIB_USE_ESPIDF_PLATFORM defined")
@@ -174,6 +175,7 @@ bos1901_dev_t *bos1901_device_create(const char *dev_name)
   }
 
   dev->dev_name = dev_name;
+  dev->private_status = (bos1901_private_status_t){0};
 
   /* malloc bos1901_dev_config_t */
   dev->dev_config =
@@ -288,13 +290,15 @@ bos1901_err_t bos1901_device_write_reg(bos1901_dev_t *dev,
 bos1901_err_t bos1901_device_read_reg(bos1901_dev_t *dev,
                                       bos1901_register_t reg, uint16_t *data)
 {
-  const char *dev_name = (dev->dev_name != NULL) ? dev->dev_name : "UNKNOWN";
-
-  /* usage: we need to set CONFIG to desire reg, then write one dummy byte to
+  /* usage: we need to set CONFIG to desire reg, then write one dummy word to
    * read back data */
 
   /* TODO: v2, check reg is in range */
 
+  if (dev == NULL || data == NULL || (unsigned)reg >= BOS1901_SUB_REG_END)
+    return BOS1901_INVALID_ARG;
+
+  const char *dev_name = (dev->dev_name != NULL) ? dev->dev_name : "UNKNOWN";
   /* define constants */
   const bos1901_register_t config_reg = BOS1901_REG_CONFIG;
   const bos1901_register_t bc = reg;
@@ -361,10 +365,9 @@ bos1901_err_t bos1901_device_read_reg(bos1901_dev_t *dev,
 
   /* alternative, around 170 us in debug mode @ 35M */
 
-  bos1901_device_read_write_reg(dev, cmd);
-  data_rx[1] = bos1901_device_read_write_reg(dev, dummy);
-
-  bos1901_err_t err = BOS1901_OK;
+  bos1901_err_t err = bos1901_spi_read_write_reg(dev, cmd, NULL);
+  if (err != BOS1901_OK) return err;
+  err = bos1901_spi_read_write_reg(dev, dummy, &data_rx[1]);
 
   if (err == BOS1901_OK)
   {
@@ -408,6 +411,42 @@ bos1901_err_t bos1901_device_read_write(bos1901_dev_t *dev, uint16_t *data_tx,
   return err;
 }
 
+bos1901_err_t bos1901_device_refill_fifo(bos1901_dev_t *dev,
+                                           const uint16_t *waveform,
+                                           uint32_t waveform_size,
+                                           uint32_t *next_index)
+{
+  if (dev == NULL || waveform == NULL || waveform_size == 0 ||
+      next_index == NULL || *next_index >= waveform_size)
+    return BOS1901_INVALID_ARG;
+
+  uint16_t status;
+  bos1901_err_t err = bos1901_device_read_reg(dev, BOS1901_REG_IC_STATUS, &status);
+  if (err != BOS1901_OK) return err;
+
+  const uint16_t fault_mask = (1u << 8) | (1u << 9);
+  if ((status & fault_mask) != 0 ||
+      ((status >> 10) & 3u) == BOS1901_STATE_ERR)
+    return BOS1901_ERR_BUS;
+  if (status & (1u << 7)) return BOS1901_OK;  // FULL
+  uint32_t space = (status & (1u << 6)) ? 64u : (status & 0x3fu);
+  if (space == 0) return BOS1901_OK;
+
+  // Construct exactly one bounded burst, preserving phase even at EMPTY.
+  uint16_t tx[64];
+  uint32_t cursor = *next_index;
+  for (uint32_t i = 0; i < space; ++i)
+  {
+    uint16_t sample = waveform[cursor];
+    if (sample & 0xf000u) return BOS1901_INVALID_ARG;
+    tx[i] = sample;
+    if (++cursor == waveform_size) cursor = 0;
+  }
+  err = bos1901_device_read_write(dev, tx, NULL, space);
+  if (err == BOS1901_OK) *next_index = cursor;
+  return err;
+}
+
 bos1901_dev_config_t bos1901_get_device_default_config()
 {
   bos1901_dev_config_t s = {0};
@@ -444,9 +483,6 @@ bos1901_err_t bos1901_device_output_enable(bos1901_dev_t *dev,
     return BOS1901_INVALID_ARG;
   }
 
-  /* update private status */
-  dev->private_status.output_enable = new_status;
-
   /* read reg */
   uint16_t config_value;
   bos1901_err_t ret =
@@ -482,6 +518,7 @@ bos1901_err_t bos1901_device_output_enable(bos1901_dev_t *dev,
   }
   else
   {
+    dev->private_status.output_enable = new_status;
     BOS_LOGW(TAG, "Set bos1901 dev {%s} output {%s}", dev_name,
              (new_status) ? "ENABLE" : "DISABLE");
   }
@@ -502,6 +539,7 @@ bos1901_err_t bos1901_device_reset(bos1901_dev_t *dev)
     /* TODO: v1, write a function to reset the struct */
     bos1901_private_status_t p = {0};
     dev->private_status = p;
+    *(dev->dev_config) = bos1901_get_device_default_config();
 
     BOS_LOGI(TAG, "BOS1901 dev {%s} reset ok!", dev_name);
   }

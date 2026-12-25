@@ -234,6 +234,18 @@ extern "C"
                                           uint16_t *data_rx, uint32_t length);
 
   /**
+   * Fill currently free FIFO slots from a cyclic 12-bit waveform.
+   * Each device owns its next_index; the caller serializes access to that
+   * device across the status-read and write operations. Index advances only
+   * on successful transfer. On bus error, stop and recover the device before
+   * resuming because a failed SPI transaction may have partially reached it.
+   */
+  bos1901_err_t bos1901_device_refill_fifo(bos1901_dev_t *dev,
+                                             const uint16_t *waveform,
+                                             uint32_t waveform_size,
+                                             uint32_t *next_index);
+
+  /**
    * @brief Change the SPI interface for the BOS1901 device.
    *
    * @param dev Pointer to the BOS1901 device structure.
